@@ -1,0 +1,74 @@
+# auto-merge：三闸全绿自动合并（PoseWear 工作台版，参照 cloudtv ship_gate 思路）
+# 触发：PR 的 review 提交或 check 完成时评估。
+# 放行条件（缺一不放行，宁可停不可错）：
+#   ① 审查结论存在且指向最新 head（APPROVED，或 COMMENT 首行「结论：APPROVE」）
+#   ② pw-ci check-run 在最新 head 上全绿
+#   ③ 无未解决的 review 讨论
+# 用 gh pr merge --squash 而非本地 merge：避免 runner 上 git 身份/历史问题。
+# owner 否决方式：给 PR 打 reject 标签或关 PR；合并后 merge-hook 自动关单。
+name: auto-merge
+
+on:
+  pull_request_review:
+    types: [submitted]
+  check_suite:
+    types: [completed]
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: write      # merge PR
+  pull-requests: write  # 读 review/labels + merge
+  checks: read
+  actions: read
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.merged != true && (github.event.action != 'labeled' || github.event.label.name == 'auto-merge')
+    steps:
+      - name: 评估三闸并合并
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # 无 PR 上下文（check_suite 事件）时跳过
+          [ -z "$PR_NUM" ] && { echo "check_suite 事件无 PR 上下文，跳过"; exit 0; }
+
+          # 拒绝标签一票否决
+          LABELS=$(gh pr view "$PR_NUM" --repo "$REPO" --json labels -q '.labels[].name' 2>/dev/null || true)
+          echo "$LABELS" | grep -qx 'reject' && { echo "PR 带 reject 标签，不合并"; exit 0; }
+          echo "$LABELS" | grep -qx 'wontfix' && { echo "PR 带 wontfix 标签，不合并"; exit 0; }
+
+          # ① 审查结论指向最新 head
+          HEAD_SHA=$(gh pr view "$PR_NUM" --repo "$REPO" --json headRefOid -q .headRefOid)
+          VERDICT=$(gh api "repos/$REPO/pulls/$PR_NUM/reviews" --paginate -q '
+            [.[] | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED"
+                        or (.state=="COMMENTED" and (.body | test("^\\s*#*\\s*结论\\s*[:：]\\s*(APPROVE|REJECT)"; "i"))))]
+            | last | .state + "@" + (.commit_id // "")' 2>/dev/null || echo "NONE@")
+          VSTATE=${VERDICT%%@*}; VSHA=${VERDICT##*@}
+          if [ "$VSTATE" != "APPROVED" ] && ! echo "$VERDICT" | grep -qi 'COMMENTED.*APPROVE'; then
+            # COMMENTED 型结论需看正文首行
+            LAST_BODY=$(gh api "repos/$REPO/pulls/$PR_NUM/reviews" --paginate -q '[.[] | select(.state=="COMMENTED")] | last | .body // ""' 2>/dev/null || true)
+            echo "$LAST_BODY" | head -5 | grep -qiE '^\s*#*\s*结论\s*[:：]\s*APPROVE' || { echo "闸①未过：无指向最新 head 的 APPROVE（state=$VSTATE）"; exit 0; }
+          fi
+          [ "$VSHA" != "$HEAD_SHA" ] && { echo "闸①未过：审查结论 commit=$VSHA 不是最新 head=$HEAD_SHA"; exit 0; }
+          echo "闸①过：审查 APPROVE 指向 $HEAD_SHA"
+
+          # ② pw-ci 在最新 head 全绿
+          CI=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs" -q '.check_runs[] | select(.name | startswith("gate")) | .conclusion' 2>/dev/null || true)
+          [ -z "$CI" ] && { echo "闸②未过：无 pw-ci check-run"; exit 0; }
+          echo "$CI" | grep -qv '^success$' && { echo "闸②未过：check 未全绿: $CI"; exit 0; }
+          echo "闸②过：pw-ci 全绿"
+
+          # ③ 无未解决讨论
+          UNRESOLVED=$(gh api "repos/$REPO/pulls/$PR_NUM/comments" -q '[.[] | select(.in_reply_to_id == null)] | length' 2>/dev/null || echo 0)
+          # 简化：review threads 用 GraphQL
+          THREADS=$(gh api graphql -f query='query { repository(owner:"'"${REPO%%/*}"'", name:"'"${REPO##*/}"'") { pullRequest(number:'"$PR_NUM"') { reviewThreads(first:20) { nodes { isResolved } } } } }' -q '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null || echo 0)
+          [ "$THREADS" != "0" ] && { echo "闸③未过：$THREADS 个未解决 review 讨论"; exit 0; }
+          echo "闸③过：无未解决讨论"
+
+          echo "三闸全绿，执行 squash merge"
+          gh pr merge "$PR_NUM" --repo "$REPO" --squash --delete-branch || { echo "merge 失败（冲突或权限），交 owner"; exit 1; }
+          echo "已合并 PR #$PR_NUM"

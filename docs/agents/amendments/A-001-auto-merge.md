@@ -1,0 +1,17 @@
+# 修正案 A-001：三闸全绿自动合并（全自动档）
+- 状态：试行中
+- 依据：owner 2026-12-30 明确选择"档位 2 全自动"（参照 cloudtv ship_gate「验证即批准」模式）
+- 提案：修改 `team-charter.md`「流程」第 4 条与「角色分离」合并行，原文 → 新文：
+  - 原文（流程 4）："APPROVE + 门禁全绿 → 报 owner 合并；REJECT → 给修法建议回开发"
+  - 新文："APPROVE + 门禁全绿 + 无未解决讨论 → `auto-merge.yml` 自动 squash merge 并关单；任一不满足 → 停下回报 owner。owner 否决方式：打 `reject` 标签或关 PR"
+  - 原文（角色分离·合并行）："无（owner 保留否决权）"（经理/开发/审查三岗）
+  - 新文：同上不变——合并执行权在 auto-merge workflow（机器），不在任何 bot；owner 保留标签否决权
+- 预期：未来 5 个自动合并 PR 中：审查未 APPROVE 的合并数 = 0；CI 红的合并数 = 0；带 reject 标签仍被合并数 = 0
+- 验证方式：看 auto-merge.yml 运行日志与 PR 时间线；每周抽查 1 个已合并 PR 的三闸证据
+- 配套机器闸：
+  - `.github/workflows/pw-ci.yml`（CI 门禁，check-run 数据源）
+  - `.github/workflows/auto-merge.yml`（三闸评估 + squash merge）
+  - `.github/workflows/merge-hook.yml`（合并后自动关单）
+  - `scripts/guard_paths.py`（受保护路径，CI 前置 + merge_gate 共用）
+  - `scripts/merge_gate.py`（本地手动合并的唯一通道，与 auto-merge 同标准）
+- 灰度门槛：A 级（workflow 软段），3 个任务验证通过后转正报备；期间 owner 可随时打 reject 标签回滚

@@ -1,0 +1,39 @@
+# pw-ci：PoseWear 工作台 CI 门禁（PR → main 必跑）
+# 原则：把关靠机器。本 workflow 的 check-run 是 merge_gate.py 闸③的数据源。
+#   ① guard_paths 受保护路径前置（命中且无 owner-approved → 红，阻塞合并）
+#   ② pw-ci.sh 门禁三项（离线回归 / 预览冒烟 / 文案一致性）
+name: pw-ci
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: guard_paths（受保护路径）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/guard_paths.py --pr ${{ github.event.pull_request.number }}
+
+      - name: 安装运行时依赖（仅生产依赖，测试套件需要 devDeps 的项按基线豁免）
+        run: npm ci --ignore-scripts || npm install --ignore-scripts
+
+      - name: pw-ci 门禁三项
+        run: bash scripts/pw-ci.sh

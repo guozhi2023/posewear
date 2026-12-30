@@ -1,0 +1,38 @@
+# merge-hook：PR 合并后自动收尾（参照 cloudtv merge-hook）
+#   ① 解析 PR 正文 Closes #N → 自动关闭对应 issue
+#   ② 输出合并证据（供看板/审计）
+name: merge-hook
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+
+jobs:
+  hook:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 自动关单 + 合并证据
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          echo "合并证据：PR #$PR_NUM -> $MERGE_SHA"
+          # 解析 Closes #N / Fixes #N / Resolves #N
+          CLOSES=$(echo "$PR_BODY" | grep -oiE '(closes|fixes|resolves)\s+#[0-9]+' | grep -oE '[0-9]+' | sort -u || true)
+          for N in $CLOSES; do
+            gh issue close "$N" --repo "$REPO" --comment "已由 PR #$PR_NUM 合并自动关闭（merge-hook）" \
+              && echo "已关闭 issue #$N" || echo "issue #$N 关闭失败（可能已关）"
+          done
